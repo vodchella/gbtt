@@ -1,0 +1,8 @@
+Jump to a project directory
+
+gp
+
+Pick an immediate subdirectory of the configured projects directory
+with fzf. The shell integration changes to the selected directory.
+
+No parameters. Outside shell integration, print the selected directory.

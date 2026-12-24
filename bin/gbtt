@@ -1,0 +1,164 @@
+#!/usr/bin/env bash
+
+set -euo pipefail
+
+source "$(dirname -- "$(realpath -- "${BASH_SOURCE[0]}")")/../lib/common.sh"
+scripts="$GBTT_ROOT/bin"
+
+commands=(gb gbc gbd gbl gbp gbr gbs gbt gp)
+
+declare -A repo_only=(
+    [gb]=1 [gbc]=1 [gbd]=1 [gbl]=1
+)
+
+known_command() {
+    local item
+    for item in "${commands[@]}"; do
+        if [[ "$1" == "$item" ]]; then
+            return 0
+        fi
+    done
+    return 1
+}
+
+show_help() {
+    gbtt_help "$1"
+}
+
+show_usage() {
+    gbtt_help gbtt
+}
+
+dispatch=false
+
+case "${1:-}" in
+    -h|--help)
+        if (( $# == 1 )); then
+            show_usage
+        elif (( $# == 2 )); then
+            show_help "$2"
+        else
+            show_usage >&2
+            exit 2
+        fi
+        exit 0
+        ;;
+    --dispatch)
+        dispatch=true
+        shift
+        ;;
+esac
+
+if (( $# )); then
+    show_usage >&2
+    exit 2
+fi
+
+if ! command -v fzf > /dev/null; then
+    msg 'fzf not found\n' 'Не найден fzf\n' >&2
+    exit 1
+fi
+
+in_repo=false
+if [[ "$(git rev-parse --is-inside-work-tree 2>/dev/null || true)" == true ]]; then
+    in_repo=true
+fi
+
+cache=$(mktemp -d)
+trap 'rm -rf -- "$cache"' EXIT
+export GBTT_CACHE_DIR="$cache"
+
+for cmd in "${commands[@]}"; do
+    if [[ "$in_repo" == false && -n "${repo_only[$cmd]-}" ]]; then
+        continue
+    fi
+
+    IFS= read -r description < "$GBTT_ROOT/help/$GBTT_LANG/$cmd.txt"
+    printf '%s\t%s\n' "$cmd" "$description" >> "$cache/menu"
+    show_help "$cmd" > "$cache/$cmd"
+done
+
+if ! selected=$(
+    SHELL="$BASH" fzf --no-multi \
+        --delimiter=$'\t' \
+        --prompt="$(text 'Task tracker > ' 'Трекер задач > ')" \
+        --header="$(text 'Enter: run | Ctrl+E: arguments | Alt+H: help' 'Enter: запуск | Ctrl+E: аргументы | Alt+H: справка')" \
+        --expect=enter,ctrl-e,alt-h \
+        --preview='cat -- "$GBTT_CACHE_DIR/"{1}' \
+        --preview-window='right:55%:wrap' < "$cache/menu"
+); then
+    exit 1
+fi
+
+# With --expect, the first line is the key and the second is the selected row.
+mapfile -t result <<< "$selected"
+if (( ${#result[@]} != 2 )); then
+    msg 'Could not identify the selected command\n' 'Не удалось определить выбранную команду\n' >&2
+    exit 1
+fi
+
+key=${result[0]}
+cmd=${result[1]%%$'\t'*}
+
+if ! known_command "$cmd" || [[ ! -f "$cache/$cmd" ]]; then
+    msg 'Unknown or unavailable command\n' 'Неизвестная или недоступная команда\n' >&2
+    exit 1
+fi
+
+if [[ "$key" == alt-h ]]; then
+    if [[ "$dispatch" == true ]]; then
+        printf 'help\0%s\0' "$cmd"
+    else
+        show_help "$cmd"
+    fi
+    exit 0
+fi
+
+if [[ "$key" != enter && "$key" != ctrl-e && -n "$key" ]]; then
+    exit 1
+fi
+
+required=false
+case "$cmd" in
+    gbc) required=true ;;
+    gbp|gbd)
+        if [[ -z "$(git branch --show-current 2>/dev/null || true)" ]]; then
+            required=true
+        fi
+        ;;
+esac
+
+args=()
+if [[ "$required" == true || "$key" == ctrl-e ]]; then
+    case "$cmd" in
+        gb|gbl|gp)
+            # These commands have no user-facing parameters.
+            ;;
+        *)
+            msg '%s: enter arguments%s: ' '%s: введите параметры%s: ' "$cmd" \
+                "$(if [[ "$required" == true ]]; then msg ' (branch name required)' ' (имя ветки обязательно)'; fi)" >&2
+            # Split on whitespace without evaluating shell syntax.
+            if ! IFS=$' \t' read -r -a args < /dev/tty; then
+                exit 1
+            fi
+            ;;
+    esac
+fi
+
+if [[ "$required" == true && "${#args[@]}" == 0 ]]; then
+    msg 'Branch name is required\n' 'Не указано имя ветки\n' >&2
+    exit 2
+fi
+
+if [[ "$dispatch" == true ]]; then
+    # Fish consumes these NUL-separated fields and executes in the caller.
+    printf 'run\0%s\0' "$cmd"
+    if (( ${#args[@]} )); then
+        printf '%s\0' "${args[@]}"
+    fi
+else
+    # A standalone Bash process cannot change its parent's directory.
+    rm -rf -- "$cache"
+    trap - EXIT
+    exec "$scripts/$cmd" "${args[@]}"
+fi

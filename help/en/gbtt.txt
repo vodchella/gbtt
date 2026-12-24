@@ -1,0 +1,15 @@
+gbtt — Git Branch Task Tracker
+
+gbtt                 open the command menu
+gbtt --help          show menu help
+gbtt --help <command> show command help
+
+Enter   — run (prompt for required parameters)
+Ctrl+E  — run with parameters
+Alt+H   — print the full help in the terminal
+Esc     — cancel
+
+All commands are available inside a Git repository.
+Outside, only commands that do not require a current project are shown.
+
+Configuration: ~/.config/gbtt/config (GBTT_LANG, GBTT_PROJECTS_DIR).

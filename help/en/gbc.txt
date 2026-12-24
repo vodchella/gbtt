@@ -1,0 +1,14 @@
+Create and publish a task branch
+
+gbc <branch>
+
+Create a branch from the updated primary branch of origin
+(main, master or another remote default). Inherit the task
+description and status from the configured projects directory.
+If no description exists, open the Git editor.
+Push the new branch to origin and set its upstream.
+
+Example:
+  gbc bng-8315
+
+A branch name is required. Requires a Git repository.

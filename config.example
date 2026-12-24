@@ -1,0 +1,8 @@
+# GBTT configuration (Bash syntax; copy to ~/.config/gbtt/config).
+# Environment variables GBTT_LANG and GBTT_PROJECTS_DIR override this file.
+GBTT_LANG=en
+GBTT_PROJECTS_DIR="$HOME/projects"
+
+# Additional branches excluded from task pickers and removal.
+# main, master and HEAD are always protected.
+GBTT_PROTECTED_BRANCHES=(main master tst dev HEAD)

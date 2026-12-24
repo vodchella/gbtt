@@ -1,0 +1,38 @@
+#!/usr/bin/env bash
+
+source "$(dirname -- "$(realpath -- "${BASH_SOURCE[0]}")")/../lib/common.sh"
+gbtt_help_if_requested "gbp" "$@"
+
+root="$GBTT_PROJECTS_DIR"
+branch="${1:-}"
+description=''
+projects=()
+
+if [[ -z "$branch" ]]; then
+    branch=$(git branch --show-current 2>/dev/null)
+fi
+
+if [[ -z "$branch" ]]; then
+    msg 'Specify a branch name\n' 'Укажите название ветки\n' >&2
+    exit 1
+fi
+
+while IFS= read -r -d '' gitdir; do
+    repo=${gitdir%/.git}
+
+    if git -C "$repo" show-ref --verify --quiet "refs/heads/$branch"; then
+        projects+=("${repo#"$root"/}")
+
+        if [[ -z "$description" ]]; then
+            description=$(git -C "$repo" config --get "branch.$branch.description")
+        fi
+    fi
+done < <(find "$root" -name .git -prune -print0)
+
+if [[ -n "$description" ]]; then
+    printf '%s\n\n' "$description"
+fi
+
+if (( ${#projects[@]} )); then
+    printf '%s\n' "${projects[@]}"
+fi

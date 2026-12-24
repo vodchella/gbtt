@@ -1,0 +1,12 @@
+List branches, descriptions and task statuses
+
+gbl
+
+Show local branches, descriptions and aggregate task statuses.
+The current branch is marked with an asterisk and color.
+
+DEV  — in progress
+TEST — testing
+!    — conflicting statuses
+
+No parameters. Requires a Git repository.

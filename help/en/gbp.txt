@@ -1,0 +1,13 @@
+Find projects containing a task branch
+
+gbp [branch]
+
+Find matching local branches in the configured projects directory.
+Print the task description once and list matching projects.
+
+Use the current branch when no argument is supplied inside a
+repository. Outside a repository, a branch name is required.
+
+Examples:
+  gbp
+  gbp bng-8315

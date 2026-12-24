@@ -1,0 +1,18 @@
+Find a task and jump to a project
+
+gbt [--status <status>]
+
+List tasks from all repositories in the configured projects directory.
+Pick a task and then a project; if only one project matches, skip the
+second picker. Offer to switch to the task branch if needed.
+
+Filters:
+  --status in-progress
+  --status testing
+  --status conflict
+
+Examples:
+  gbt
+  gbt --status testing
+
+Outside shell integration, print the selected directory.

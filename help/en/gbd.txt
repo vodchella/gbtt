@@ -1,0 +1,15 @@
+Set or edit a task description
+
+gbd [branch]
+
+If the branch has no description, copy the first non-empty
+description from another repository with the same branch.
+Otherwise, or if no description is found, open the Git editor.
+
+Without an argument, use the current branch.
+
+Examples:
+  gbd
+  gbd bng-8315
+
+Requires a Git repository.

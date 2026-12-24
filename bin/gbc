@@ -1,0 +1,127 @@
+#!/usr/bin/env bash
+
+set -euo pipefail
+
+source "$(dirname -- "$(realpath -- "${BASH_SOURCE[0]}")")/../lib/common.sh"
+gbtt_help_if_requested "gbc" "$@"
+source "$GBTT_ROOT/lib/task-status.sh"
+
+if (( $# != 1 )) || [[ -z "$1" ]]; then
+    msg 'Usage: gbc <branch>\n' 'Использование: gbc <название ветки>\n' >&2
+    exit 1
+fi
+
+branch=$1
+ref="refs/heads/$branch"
+root="$GBTT_PROJECTS_DIR"
+
+git check-ref-format --branch "$branch" > /dev/null
+git check-ref-format "$ref"
+current_repo=$(git rev-parse --path-format=absolute --git-common-dir)
+
+if git show-ref --verify --quiet "$ref"; then
+    msg 'Branch "%s" already exists locally\n' 'Ветка "%s" уже существует локально\n' "$branch" >&2
+    exit 1
+fi
+
+if [[ -n "$(git status --porcelain --untracked-files=no)" ]]; then
+    msg 'Uncommitted changes exist. Commit or stash them first.\n' 'Есть незакоммиченные изменения. Сначала закоммитьте их или уберите в stash.\n' >&2
+    exit 1
+fi
+
+# Resolve task-wide status before creating a new branch or touching origin.
+while IFS= read -r -d '' repo; do
+    task_status_add "$branch" "$(task_repo_status "$repo" "$branch")"
+done < <(task_matching_repos "$branch")
+
+status=$(task_status_get "$branch")
+
+if [[ "$status" == conflict ]]; then
+    msg 'Task "%s" has conflicting statuses. Resolve them first with gbs %s.\n' 'Статусы задачи "%s" различаются. Сначала разрешите конфликт через gbs %s.\n' "$branch" "$branch" >&2
+    exit 1
+fi
+
+remote_refs=$(git ls-remote --symref origin HEAD "$ref" refs/heads/main refs/heads/master)
+base=''
+has_main=false
+has_master=false
+
+while IFS=$'\t' read -r value name; do
+    if [[ "$name" == "$ref" ]]; then
+        msg 'Branch "%s" already exists on origin\n' 'Ветка "%s" уже существует в origin\n' "$branch" >&2
+        exit 1
+    fi
+
+    if [[ "$name" == HEAD && "$value" == 'ref: refs/heads/'* ]]; then
+        base=${value#ref: refs/heads/}
+    elif [[ "$name" == refs/heads/main ]]; then
+        has_main=true
+    elif [[ "$name" == refs/heads/master ]]; then
+        has_master=true
+    fi
+done <<< "$remote_refs"
+
+# Fall back only if the remote does not advertise its default branch.
+if [[ -z "$base" ]]; then
+    if $has_main && ! $has_master; then
+        base=main
+    elif $has_master && ! $has_main; then
+        base=master
+    else
+        msg 'Could not determine the primary branch of origin unambiguously\n' 'Не удалось однозначно определить основную ветку origin\n' >&2
+        exit 1
+    fi
+fi
+
+msg 'Primary branch: %s\n' 'Основная ветка: %s\n' "$base"
+
+if git show-ref --verify --quiet "refs/heads/$base"; then
+    git switch "$base"
+else
+    git fetch origin "refs/heads/$base:refs/remotes/origin/$base"
+    git switch --create "$base" --track "origin/$base"
+fi
+
+git pull --no-rebase --ff-only origin "$base"
+
+# Do not create/push a feature branch containing unpublished base commits.
+if [[ "$(git rev-parse HEAD)" != "$(git rev-parse FETCH_HEAD)" ]]; then
+    msg 'Local branch "%s" has unpushed commits. Creation cancelled.\n' 'Локальная ветка "%s" содержит незапушенные коммиты. Создание отменено.\n' "$base" >&2
+    exit 1
+fi
+
+git switch -c "$branch"
+git config --local --replace-all "branch.$branch.taskstatus" "$status"
+msg 'Task status: %s\n' 'Статус задачи: %s\n' "$status"
+
+description=''
+
+if [[ -d "$root" ]]; then
+    while IFS= read -r -d '' gitdir; do
+        repo=${gitdir%/.git}
+
+        if ! git -C "$repo" show-ref --verify --quiet "$ref"; then
+            continue
+        fi
+
+        if [[ "$(git -C "$repo" rev-parse --path-format=absolute --git-common-dir)" == "$current_repo" ]]; then
+            continue
+        fi
+
+        if IFS= read -r -d '' description < <(git -C "$repo" config --null --get "branch.$branch.description") && [[ -n "$description" ]]; then
+            msg 'Branch description copied from project %s\n' 'Описание ветки взято из проекта %s\n' "${repo#"$root"/}"
+            break
+        fi
+
+        description=''
+    done < <(find "$root" -name .git -prune -print0)
+fi
+
+if [[ -n "$description" ]]; then
+    git config --local "branch.$branch.description" "$description"
+else
+    git branch --edit-description "$branch"
+fi
+
+# Only create the remote ref; never overwrite an existing branch.
+git push --set-upstream --force-with-lease="$ref:" origin "$ref:$ref"

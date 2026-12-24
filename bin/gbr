@@ -1,0 +1,226 @@
+#!/usr/bin/env bash
+
+set -euo pipefail
+
+source "$(dirname -- "$(realpath -- "${BASH_SOURCE[0]}")")/../lib/common.sh"
+gbtt_help_if_requested "gbr" "$@"
+
+root="$GBTT_PROJECTS_DIR"
+
+if (( $# > 1 )); then
+    msg 'Usage: gbr [branch]\n' 'Использование: gbr [название ветки]\n' >&2
+    exit 2
+fi
+
+if [[ ! -d "$root" ]]; then
+    msg 'Projects directory not found: %s\n' 'Каталог проектов не найден: %s\n' "$root" >&2
+    exit 1
+fi
+
+if (( $# == 1 )); then
+    branch=$1
+else
+    branch=$("$GBTT_ROOT/bin/gbt" --select-task)
+fi
+
+if task_is_protected "$branch"; then
+    msg 'Removing branch "%s" is prohibited\n' 'Удаление ветки "%s" запрещено\n' "$branch" >&2
+    exit 1
+fi
+
+git check-ref-format "refs/heads/$branch"
+
+root=$(cd -- "$root" && pwd -P)
+local_ref="refs/heads/$branch"
+remote_ref="refs/remotes/origin/$branch"
+
+cache=$(mktemp -d)
+trap 'rm -rf -- "$cache"' EXIT
+
+declare -A seen=()
+declare -a repos=()
+
+has_local() {
+    git -C "$1" show-ref --verify --quiet "$local_ref"
+}
+
+has_remote() {
+    git -C "$1" show-ref --verify --quiet "$remote_ref"
+}
+
+# Check both refs because some repositories may contain only origin/<branch>.
+while IFS= read -r -d '' gitdir; do
+    repo=${gitdir%/.git}
+
+    if ! has_local "$repo" && ! has_remote "$repo"; then
+        continue
+    fi
+
+    if ! common=$(git -C "$repo" rev-parse --path-format=absolute --git-common-dir); then
+        continue
+    fi
+
+    if [[ -n "${seen[$common]+x}" ]]; then
+        continue
+    fi
+
+    seen["$common"]=1
+    repos+=("$repo")
+done < <(find "$root" -name .git -prune -print0 | LC_ALL=C sort -z)
+
+if (( ${#repos[@]} == 0 )); then
+    msg 'Branch "%s" not found\n' 'Ветка "%s" не найдена\n' "$branch" >&2
+    exit 1
+fi
+
+msg 'Remove "%s" from these projects:\n' 'Удалить "%s" в следующих проектах:\n' "$branch"
+for repo in "${repos[@]}"; do
+    printf '  %s\n' "${repo#"$root"/}"
+done
+msg '\nLocal branches will be force-deleted (-D), including branches with unpushed commits.\n' '\nЛокальные ветки будут принудительно удалены (-D), в том числе ветки с незапушенными коммитами.\n'
+msg 'Local tracking refs origin/%s will also be removed. The server is unchanged.\n' 'Также будут удалены локальные ссылки origin/%s. Сервер не затрагивается.\n' "$branch"
+msg 'Continue? [y/N] ' 'Продолжить? [y/N] ' >&2
+
+if ! IFS= read -r answer; then
+    exit 1
+fi
+
+case "${answer,,}" in
+    y|yes|д|да) ;;
+    *) msg 'Removal cancelled\n' 'Удаление отменено\n'; exit 0 ;;
+esac
+
+has_base() {
+    git -C "$1" show-ref --verify --quiet "refs/heads/$2" ||
+        git -C "$1" show-ref --verify --quiet "refs/remotes/origin/$2"
+}
+
+main_branch() {
+    local repo=$1
+    local default name
+    local -a candidates=()
+
+    # Use only locally known refs; never query or update the server.
+    if default=$(git -C "$repo" symbolic-ref --quiet refs/remotes/origin/HEAD 2>/dev/null); then
+        if [[ "$default" == refs/remotes/origin/* ]]; then
+            name=${default#refs/remotes/origin/}
+            if has_base "$repo" "$name"; then
+                printf '%s\n' "$name"
+                return 0
+            fi
+            return 1
+        fi
+    fi
+
+    for name in main master; do
+        if has_base "$repo" "$name"; then
+            candidates+=("$name")
+        fi
+    done
+
+    if (( ${#candidates[@]} == 1 )); then
+        printf '%s\n' "${candidates[0]}"
+    else
+        return 1
+    fi
+}
+
+switch_from_branch() {
+    local repo=$1
+    local worktree='' line base status
+    local -a checked_out=()
+
+    if ! git -C "$repo" worktree list --porcelain -z > "$cache/worktrees"; then
+        return 1
+    fi
+
+    while IFS= read -r -d '' line; do
+        case "$line" in
+            'worktree '*) worktree=${line#worktree } ;;
+            "branch $local_ref") checked_out+=("$worktree") ;;
+        esac
+    done < "$cache/worktrees"
+
+    if (( ${#checked_out[@]} == 0 )); then
+        return 0
+    fi
+
+    if (( ${#checked_out[@]} != 1 )); then
+        msg 'Branch is checked out in multiple worktrees; skipping\n' 'Ветка используется сразу в нескольких worktree, пропускаем\n' >&2
+        return 1
+    fi
+
+    if ! worktree=$(realpath -e -- "${checked_out[0]}") ||
+        [[ "$worktree" != "$root" && "$worktree" != "$root/"* ]]; then
+        msg 'Branch is checked out in an inaccessible worktree or outside the projects directory; skipping\n' 'Ветка используется в недоступном worktree или за пределами каталога проектов, пропускаем\n' >&2
+        return 1
+    fi
+
+    if ! status=$(git -C "$worktree" status --porcelain --untracked-files=normal); then
+        return 1
+    fi
+
+    if [[ -n "$status" ]]; then
+        msg 'Uncommitted changes in %s; skipping\n' 'В %s есть незакоммиченные изменения, пропускаем\n' "$worktree" >&2
+        return 1
+    fi
+
+    if ! base=$(main_branch "$repo") || [[ "$base" == "$branch" ]]; then
+        msg 'Cannot determine the primary branch unambiguously; skipping\n' 'Не удалось однозначно определить основную ветку, пропускаем\n' >&2
+        return 1
+    fi
+
+    msg 'Switching %s to %s\n' 'Переключаем %s на %s\n' "${worktree#"$root"/}" "$base"
+
+    if git -C "$worktree" show-ref --verify --quiet "refs/heads/$base"; then
+        git -C "$worktree" switch --no-overwrite-ignore --no-recurse-submodules --no-guess -- "$base"
+    else
+        git -C "$worktree" switch --no-overwrite-ignore --no-recurse-submodules --create "$base" --track "origin/$base"
+    fi
+}
+
+remove_from_repo() {
+    local repo=$1
+    local default
+
+    if default=$(git -C "$repo" symbolic-ref --quiet refs/remotes/origin/HEAD 2>/dev/null) &&
+        [[ "$default" == "$remote_ref" ]]; then
+        msg 'This is the primary branch of origin; skipping\n' 'Это основная ветка origin, пропускаем\n' >&2
+        return 1
+    fi
+
+    if has_local "$repo"; then
+        if ! switch_from_branch "$repo"; then
+            return 1
+        fi
+
+        if ! git -C "$repo" branch -D -- "$branch"; then
+            return 1
+        fi
+    fi
+
+    if has_remote "$repo"; then
+        if ! git -C "$repo" branch -rd -- "origin/$branch"; then
+            return 1
+        fi
+    fi
+}
+
+removed=0
+failed=0
+
+for repo in "${repos[@]}"; do
+    printf '\n%s:\n' "${repo#"$root"/}"
+
+    if remove_from_repo "$repo"; then
+        removed=$((removed + 1))
+    else
+        failed=$((failed + 1))
+    fi
+done
+
+msg '\nDone: processed %d, skipped/errors %d.\n' '\nГотово: обработано %d, пропущено/ошибок %d.\n' "$removed" "$failed"
+
+if (( failed > 0 )); then
+    exit 1
+fi

@@ -1,0 +1,8 @@
+Switch the current project's branch
+
+gb
+
+Select a local branch with fzf. Preview its description and
+recent commits. The current branch is excluded.
+
+No parameters. Requires a Git repository.

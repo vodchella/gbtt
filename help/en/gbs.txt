@@ -1,0 +1,20 @@
+View or change task status
+
+gbs [branch] [status]
+gbs --show [branch]
+
+Store the aggregate task status in the local Git config of every
+matching repository. Missing status defaults to in-progress.
+
+Statuses:
+  in-progress — in development
+  testing     — in testing
+
+Examples:
+  gbs                    pick a status using fzf
+  gbs testing            update the current task
+  gbs bng-8315 testing   update the named task
+  gbs --show             display the current task's status
+  gbs --show bng-8315    display the named task's status
+
+Outside a task branch, a task can be picked with fzf.

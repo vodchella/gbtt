@@ -1,0 +1,270 @@
+#!/usr/bin/env bash
+
+set -euo pipefail
+
+source "$(dirname -- "$(realpath -- "${BASH_SOURCE[0]}")")/../lib/common.sh"
+gbtt_help_if_requested "gbt" "$@"
+source "$GBTT_ROOT/lib/task-status.sh"
+
+root="$GBTT_PROJECTS_DIR"
+print0=false
+select_task=false
+
+status_filter=''
+
+usage() {
+    msg 'Usage: gbt [--print0 | --select-task] [--status <status>]\n' 'Использование: gbt [--print0 | --select-task] [--status <статус>]\n' >&2
+}
+
+while (( $# )); do
+    case "$1" in
+        --print0) print0=true; shift ;;
+        --select-task) select_task=true; shift ;;
+        --status)
+            if (( $# < 2 )); then
+                usage
+                exit 2
+            fi
+            status_filter=$2
+            shift 2
+            if [[ "$status_filter" != conflict ]] && ! task_status_valid "$status_filter"; then
+                msg 'Unknown status: %s\n' 'Неизвестный статус: %s\n' "$status_filter" >&2
+                exit 2
+            fi
+            ;;
+        *) usage; exit 2 ;;
+    esac
+done
+
+if [[ "$print0" == true && "$select_task" == true ]]; then
+    usage
+    exit 2
+fi
+
+if [[ ! -d "$root" ]]; then
+    msg 'Projects directory not found: %s\n' 'Каталог проектов не найден: %s\n' "$root" >&2
+    exit 1
+fi
+
+if ! command -v fzf > /dev/null; then
+    msg 'fzf not found\n' 'Не найден fzf\n' >&2
+    exit 1
+fi
+
+cache=$(mktemp -d)
+trap 'rm -rf -- "$cache"' EXIT
+export GBT_CACHE_DIR="$cache"
+
+declare -A task_ids=()
+declare -a branches=()
+declare -a descriptions=()
+declare -a repos=()
+declare -A repo_descriptions=()
+declare -A repo_statuses=()
+
+# Make descriptions and project names safe for the one-line fzf presentation.
+single_line() {
+    local value=$1
+
+    value=${value//$'\n'/ }
+    value=${value//$'\r'/ }
+    value=${value//$'\t'/ }
+
+    printf '%s' "$value"
+}
+
+while IFS= read -r -d '' gitdir; do
+    repo=${gitdir%/.git}
+
+    if ! repo_branches=$(git -C "$repo" for-each-ref --format='%(refname:lstrip=2)' refs/heads 2>/dev/null); then
+        continue
+    fi
+
+    if [[ -z "$repo_branches" ]]; then
+        continue
+    fi
+
+    repo_id=${#repos[@]}
+    repos+=("$repo")
+    label=$(single_line "${repo#"$root"/}")
+
+    # Read descriptions and task statuses with one Git call per repository.
+    repo_descriptions=()
+    repo_statuses=()
+
+    while IFS= read -r -d '' entry; do
+        if [[ "$entry" != *$'\n'* ]]; then
+            continue
+        fi
+
+        key=${entry%%$'\n'*}
+        name=${key#branch.}
+        value=${entry#*$'\n'}
+
+        case "$key" in
+            *.description)
+                name=${name%.description}
+                if [[ -n "$name" ]]; then
+                    repo_descriptions["$name"]=$value
+                fi
+                ;;
+            *.taskstatus)
+                name=${name%.taskstatus}
+                if [[ -n "$name" ]]; then
+                    repo_statuses["$name"]=$value
+                fi
+                ;;
+        esac
+    done < <(git -C "$repo" config --local --null --get-regexp '^branch\..*\.(description|taskstatus)$')
+
+    while IFS= read -r branch; do
+        if task_is_protected "$branch"; then
+            continue
+        fi
+
+        task_status_add "$branch" "${repo_statuses[$branch]-}"
+
+        id=${task_ids[$branch]-}
+
+        if [[ -z "$id" ]]; then
+            id=${#branches[@]}
+            task_ids["$branch"]=$id
+            branches+=("$branch")
+            descriptions+=('')
+        fi
+
+        printf '%s\t%s\n' "$repo_id" "$label" >> "$cache/projects-$id"
+        local_status=${repo_statuses[$branch]-}
+        if [[ -z "$local_status" ]]; then
+            local_status=__unset__
+        elif ! task_status_valid "$local_status"; then
+            local_status=__invalid__
+        fi
+        printf '%s\t%s\n' "$label" "$local_status" >> "$cache/statuses-$id"
+
+        if [[ -z "${descriptions[id]}" ]]; then
+            descriptions[id]=$(single_line "${repo_descriptions[$branch]-}")
+        fi
+    done <<< "$repo_branches"
+done < <(find "$root" -name .git -prune -print0 | LC_ALL=C sort -z)
+
+if (( ${#branches[@]} == 0 )); then
+    msg 'No task branches found\n' 'Не найдены ветки задач\n' >&2
+    exit 1
+fi
+
+# The task list already shows the aggregate status. Annotate only missing
+# values (and conflicting values when the task's status is ambiguous).
+write_preview() {
+    local id=$1 status=$2 label value note
+    local width=0 i
+    local -a labels=() notes=()
+
+    while IFS=$'\t' read -r label value; do
+        note=''
+        case "$value" in
+            __unset__) note=$(text '<not set>' '<не задан>') ;;
+            __invalid__) note=$(text '<invalid status>' '<недопустимый статус>') ;;
+            *) if [[ "$status" == conflict ]]; then note=$value; fi ;;
+        esac
+
+        labels+=("$label")
+        notes+=("$note")
+        if (( ${#label} > width )); then
+            width=${#label}
+        fi
+    done < "$cache/statuses-$id"
+
+    for i in "${!labels[@]}"; do
+        if [[ -n "${notes[i]}" ]]; then
+            printf '%s%*s%s\n' "${labels[i]}" "$((width - ${#labels[i]} + 2))" '' "${notes[i]}"
+        else
+            printf '%s\n' "${labels[i]}"
+        fi
+    done > "$cache/preview-$id"
+}
+
+for id in "${!branches[@]}"; do
+    status=$(task_status_get "${branches[id]}")
+
+    if [[ -n "$status_filter" && "$status" != "$status_filter" ]]; then
+        continue
+    fi
+
+    write_preview "$id" "$status"
+
+    # Keep sorting by the branch, not by the decorated status column.
+    printf '%s\t%s\t%-30s %s\n' "$id" "$(task_status_label "$status" true)" "${branches[id]}" "${descriptions[id]}"
+done | LC_ALL=C sort -t $'\t' -k3,3 > "$cache/tasks"
+
+if [[ ! -s "$cache/tasks" ]]; then
+    msg 'No tasks with status "%s" found\n' 'Не найдены задачи со статусом "%s"\n' "$status_filter" >&2
+    exit 1
+fi
+
+selected=$(
+    SHELL="$BASH" fzf --ansi --no-multi \
+        --delimiter=$'\t' --with-nth=2.. \
+        --prompt="$(text 'Task > ' 'Задача > ')" \
+        --preview='cat -- "$GBT_CACHE_DIR/preview-"{1}' \
+        --preview-window='right:40%' < "$cache/tasks"
+)
+
+id=${selected%%$'\t'*}
+
+if [[ ! "$id" =~ ^(0|[1-9][0-9]*)$ ]] || (( id >= ${#branches[@]} )); then
+    msg 'Could not identify the selected task\n' 'Не удалось определить выбранную задачу\n' >&2
+    exit 1
+fi
+
+branch=${branches[id]}
+
+# Reuse the task picker without the project picker (gbr).
+if [[ "$select_task" == true ]]; then
+    printf '%s\n' "$branch"
+    exit 0
+fi
+
+mapfile -t choices < "$cache/projects-$id"
+
+if (( ${#choices[@]} == 1 )); then
+    selected=${choices[0]}
+else
+    selected=$(
+        SHELL="$BASH" fzf --no-multi \
+            --delimiter=$'\t' --with-nth=2.. \
+            --prompt="$(text 'Project' 'Проект') ($branch) > " \
+            --preview='' < "$cache/projects-$id"
+    )
+fi
+
+repo_id=${selected%%$'\t'*}
+
+if [[ ! "$repo_id" =~ ^(0|[1-9][0-9]*)$ ]] || (( repo_id >= ${#repos[@]} )); then
+    msg 'Could not identify the selected project\n' 'Не удалось определить выбранный проект\n' >&2
+    exit 1
+fi
+
+repo=${repos[repo_id]}
+current=$(git -C "$repo" branch --show-current)
+
+if [[ "$current" != "$branch" ]]; then
+    msg 'Current branch: %s. Switch to "%s"? [y/N] ' 'Текущая ветка: %s. Переключиться на "%s"? [y/N] ' "${current:-detached HEAD}" "$branch" >&2
+
+    if IFS= read -r answer < /dev/tty; then
+        case "${answer,,}" in
+            y|yes|д|да)
+                if ! git -C "$repo" switch -- "$branch" >&2; then
+                    msg 'Could not switch branch. Jumping to the directory without switching.\n' 'Не удалось переключить ветку. Переход в каталог без переключения.\n' >&2
+                fi
+                ;;
+        esac
+    fi
+fi
+
+# The caller must change its own working directory.
+if [[ "$print0" == true ]]; then
+    printf '%s\0' "$repo"
+else
+    printf '%s\n' "$repo"
+fi

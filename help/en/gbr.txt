@@ -1,0 +1,19 @@
+Remove a task branch from all projects
+
+gbr [branch]
+
+Remove the local branch (-D) and cached origin/<branch> ref (-rd)
+from all matching projects. Do not delete the branch on the server.
+If checked out, switch safely to the primary branch first;
+skip the repository if that is unsafe or impossible.
+
+Ask for confirmation before deleting anything.
+Primary and configured protected branches are excluded.
+Without an argument, open the fzf task picker.
+
+Examples:
+  gbr
+  gbr bng-8315
+
+Warning: -D removes the branch ref even if it contains unpushed
+commits. The remote-tracking ref can reappear after git fetch.

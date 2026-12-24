@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+
+source "$(dirname -- "$(realpath -- "${BASH_SOURCE[0]}")")/../lib/common.sh"
+gbtt_help_if_requested "gb" "$@"
+
+export GBTT_NO_DESCRIPTION=$(text 'No description' 'Нет описания')
+
+branch=$(
+    git branch --sort=-committerdate \
+        --format='%(HEAD) %(refname:short)' |
+        grep -v '^\*' |
+        sed 's/^  //' |
+        SHELL="$BASH" fzf --prompt="$(text 'Branch > ' 'Ветка > ')" \
+            --preview='
+                git config --get branch.{}.description || printf "%s\n" "$GBTT_NO_DESCRIPTION"
+                echo
+                git log --oneline --graph --color=always {} -20
+            '
+)
+
+if [[ -n "$branch" ]]; then
+    git switch "$branch"
+fi

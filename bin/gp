@@ -1,0 +1,43 @@
+#!/usr/bin/env bash
+
+set -euo pipefail
+
+source "$(dirname -- "$(realpath -- "${BASH_SOURCE[0]}")")/../lib/common.sh"
+gbtt_help_if_requested "gp" "$@"
+
+root="$GBTT_PROJECTS_DIR"
+print0=false
+
+if [[ "${1:-}" == --print0 ]]; then
+    print0=true
+    shift
+fi
+
+if (( $# )); then
+    msg 'Usage: gp [--print0]\n' 'Использование: gp [--print0]\n' >&2
+    exit 2
+fi
+
+if [[ ! -d "$root" ]]; then
+    msg 'Projects directory not found: %s\n' 'Каталог проектов не найден: %s\n' "$root" >&2
+    exit 1
+fi
+
+if ! command -v fzf > /dev/null; then
+    msg 'fzf not found\n' 'Не найден fzf\n' >&2
+    exit 1
+fi
+
+if ! IFS= read -r -d '' project < <(
+    find "$root" -mindepth 1 -maxdepth 1 -type d -not -path '*/.git*' -print0 |
+        LC_ALL=C sort -z |
+        fzf --read0 --print0 --no-multi --prompt="$(text 'Project > ' 'Проект > ')"
+); then
+    exit 1
+fi
+
+if [[ "$print0" == true ]]; then
+    printf '%s\0' "$project"
+else
+    printf '%s\n' "$project"
+fi

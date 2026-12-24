@@ -1,0 +1,148 @@
+#!/usr/bin/env bash
+
+set -euo pipefail
+
+source "$(dirname -- "$(realpath -- "${BASH_SOURCE[0]}")")/../lib/common.sh"
+gbtt_help_if_requested "gbs" "$@"
+scripts="$GBTT_ROOT/bin"
+source "$GBTT_ROOT/lib/task-status.sh"
+
+usage() {
+    msg 'Usage: gbs [branch] [status] | gbs --show [branch]\n' 'Использование: gbs [ветка] [статус] | gbs --show [ветка]\n'
+    msg 'Statuses: %s\n' 'Статусы: %s\n' "${TASK_STATUS_OPTIONS[*]}"
+}
+
+choose_task() {
+    local current
+    current=$(git branch --show-current 2>/dev/null || true)
+
+    if ! task_is_protected "$current" &&
+        git show-ref --verify --quiet "refs/heads/$current"; then
+        printf '%s\n' "$current"
+    else
+        "$scripts/gbt" --select-task
+    fi
+}
+
+branch=''
+target=''
+show=false
+
+case "$#" in
+    0) ;;
+    1)
+        case "$1" in
+            --show) show=true ;;
+            -h|--help) usage; exit 0 ;;
+            *)
+                if task_status_valid "$1"; then
+                    target=$1
+                else
+                    branch=$1
+                fi
+                ;;
+        esac
+        ;;
+    2)
+        if [[ "$1" == --show ]]; then
+            show=true
+            branch=$2
+        else
+            branch=$1
+            target=$2
+        fi
+        ;;
+    *) usage >&2; exit 2 ;;
+esac
+
+if [[ -n "$target" ]] && ! task_status_valid "$target"; then
+    msg 'Unknown status: %s\n' 'Неизвестный статус: %s\n' "$target" >&2
+    usage >&2
+    exit 2
+fi
+
+if [[ -z "$branch" ]]; then
+    branch=$(choose_task)
+fi
+
+if task_is_protected "$branch" || ! git check-ref-format "refs/heads/$branch"; then
+    msg 'Invalid task branch: %s\n' 'Недопустимая ветка задачи: %s\n' "$branch" >&2
+    exit 1
+fi
+
+mapfile -d '' -t repos < <(task_matching_repos "$branch")
+
+if (( ${#repos[@]} == 0 )); then
+    msg 'Branch "%s" not found\n' 'Ветка "%s" не найдена\n' "$branch" >&2
+    exit 1
+fi
+
+for repo in "${repos[@]}"; do
+    task_status_add "$branch" "$(task_repo_status "$repo" "$branch")"
+done
+current=$(task_status_get "$branch")
+
+print_status() {
+    local repo value
+    printf '%s: %s\n' "$branch" "$current"
+    for repo in "${repos[@]}"; do
+        value=$(task_repo_status "$repo" "$branch")
+        printf '  %-20s %s\n' "${value:-$(text '<not set>' '<не задан>')}" "${repo#"$GBTT_PROJECTS_DIR"/}"
+    done
+}
+
+if [[ "$show" == true ]]; then
+    print_status
+    exit 0
+fi
+
+if [[ "$current" == conflict ]]; then
+    msg 'Conflicting or invalid statuses detected:\n' 'Обнаружены противоречащие или недопустимые статусы:\n' >&2
+    print_status >&2
+fi
+
+if [[ -z "$target" ]]; then
+    if ! command -v fzf > /dev/null; then
+        msg 'fzf not found\n' 'Не найден fzf\n' >&2
+        exit 1
+    fi
+
+    chosen=$(
+        for status in "${TASK_STATUS_OPTIONS[@]}"; do
+            if [[ "$status" == "$current" ]]; then
+                printf '%s\t* %s\n' "$status" "$status"
+            else
+                printf '%s\t  %s\n' "$status" "$status"
+            fi
+        done | fzf --no-multi --delimiter=$'\t' --with-nth=2.. \
+            --prompt="$(text 'Status' 'Статус') ($branch: $current) > "
+    )
+    target=${chosen%%$'\t'*}
+
+    if ! task_status_valid "$target"; then
+        msg 'Could not identify the selected status\n' 'Не удалось определить выбранный статус\n' >&2
+        exit 1
+    fi
+fi
+
+updated=0
+failed=0
+
+for repo in "${repos[@]}"; do
+    # The branch may have been removed while the picker was open.
+    if ! git -C "$repo" show-ref --verify --quiet "refs/heads/$branch" ||
+        ! git -C "$repo" config --local --replace-all "branch.$branch.taskstatus" "$target"; then
+        msg 'Could not update %s\n' 'Не удалось обновить %s\n' "$repo" >&2
+        failed=$((failed + 1))
+        continue
+    fi
+
+    printf '%s: %s\n' "${repo#"$GBTT_PROJECTS_DIR"/}" "$target"
+    updated=$((updated + 1))
+done
+
+msg '\n%s: %s (updated %d, errors %d)\n' '\n%s: %s (обновлено %d, ошибок %d)\n' "$branch" "$target" "$updated" "$failed"
+
+if (( failed > 0 )); then
+    exit 1
+fi
