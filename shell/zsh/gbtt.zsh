@@ -1,17 +1,19 @@
 # Source this file in Zsh to enable directory-changing commands.
 _gbtt_jump() {
     emulate -L zsh
-    local cmd=$1 selected_path
+    local cmd=$1 result
     shift
     if (( $# == 1 )) && [[ "$1" == -h || "$1" == --help ]]; then
         command "$cmd" "$@"
         return $?
     fi
+    # Zsh process substitution can run fzf in a background process group.
+    # Command substitution keeps the interactive picker in the foreground.
+    # Zsh preserves NUL bytes, so the protocol also works with newline paths.
+    result=$(command "$cmd" --print0 "$@") || return $?
+    [[ "$result" == *$'\0' ]] || return 1
     local -a paths
-    paths=()
-    while IFS= read -r -d '' selected_path; do
-        paths+=("$selected_path")
-    done < <(command "$cmd" --print0 "$@")
+    paths=("${(@0)${result%$'\0'}}")
 
     if (( ${#paths[@]} == 1 )); then
         cd -- "${paths[1]}"
@@ -30,12 +32,11 @@ gbtt() {
         return $?
     fi
 
-    local field
+    local result
+    result=$(command gbtt --dispatch) || return $?
+    [[ "$result" == *$'\0' ]] || return 1
     local -a response
-    response=()
-    while IFS= read -r -d '' field; do
-        response+=("$field")
-    done < <(command gbtt --dispatch)
+    response=("${(@0)${result%$'\0'}}")
     if (( ${#response[@]} < 2 )); then
         return 1
     fi

@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
 """Integration tests using temporary repositories, not an external Git host."""
 import os
+import pty
+import select
+import signal
+import time
 from pathlib import Path
 import re
 import shutil
@@ -18,6 +22,13 @@ import sys
 
 args = sys.argv[1:]
 env = os.environ
+if env.get('MOCK_REQUIRE_TTY'):
+    with open('/dev/tty', 'r') as tty:
+        if os.tcgetpgrp(tty.fileno()) != os.getpgrp():
+            sys.exit('fzf is in a background process group')
+        print('GBTT-PICKER-READY', file=sys.stderr, flush=True)
+        if not tty.readline():
+            sys.exit(130)
 if '--read0' in args:
     rows = sys.stdin.buffer.read().split(b'\0')
     rows = [r for r in rows if r]
@@ -341,6 +352,59 @@ class Integration(unittest.TestCase):
         self.assertEqual(self.run_cmd(['gp', '--print0'], env=env, binary=True),
                          os.fsencode(repo) + b'\0')
         self.run_cmd(['gp'], expected=1, env={'MOCK_PROJECT': 'missing'})
+
+    def test_zsh_interactive_picker(self):
+        if not shutil.which('zsh'):
+            self.skipTest('Zsh is not installed')
+        repo = self.repo('project space')
+        adapter = ROOT / 'shell/zsh/gbtt.zsh'
+
+        for command, selected, expected_pickers in (
+            ('gp', 'gp', 1),
+            ('gbt', 'gbt', 1),
+            ('gbtt', 'gp', 2),
+            ('gbtt', 'gbt', 2),
+        ):
+            with self.subTest(command=command, selected=selected):
+                pid, master = pty.fork()
+                if pid == 0:
+                    os.chdir(self.home)
+                    env = self.env | {
+                        'MOCK_REQUIRE_TTY': '1',
+                        'MOCK_PROJECT': repo.name,
+                        'MOCK_COMMAND': selected,
+                        'TERM': 'xterm',
+                    }
+                    os.execvpe('zsh', ['zsh', '-fic',
+                        f'source "{adapter}"; {command} && print -r -- "GBTT-DONE:$PWD"'], env)
+
+                output = b''
+                answered = 0
+                deadline = time.monotonic() + 10
+                try:
+                    while time.monotonic() < deadline:
+                        readable, _, _ = select.select([master], [], [], 0.2)
+                        if not readable:
+                            continue
+                        try:
+                            chunk = os.read(master, 4096)
+                        except OSError:
+                            break
+                        if not chunk:
+                            break
+                        output += chunk
+                        while output.count(b'GBTT-PICKER-READY') > answered:
+                            os.write(master, b'\n')
+                            answered += 1
+                    self.assertIn(os.fsencode(f'GBTT-DONE:{repo}'), output)
+                    self.assertEqual(answered, expected_pickers)
+                finally:
+                    os.close(master)
+                    try:
+                        os.kill(pid, signal.SIGHUP)
+                    except ProcessLookupError:
+                        pass
+                    os.waitpid(pid, 0)
 
     def test_shell_adapters(self):
         repo = self.repo('project space')
