@@ -21,6 +21,7 @@ env = os.environ
 if '--read0' in args:
     rows = sys.stdin.buffer.read().split(b'\0')
     rows = [r for r in rows if r]
+    Path(env['MOCK_CAPTURE']).write_bytes(b'\0'.join(rows))
     match = env.get('MOCK_PROJECT', '').encode()
     chosen = next((r for r in rows if match in r), None)
     if chosen is not None:
@@ -230,9 +231,22 @@ class Integration(unittest.TestCase):
         self.assertEqual(self.run_cmd(['gbtt', '--dispatch'], binary=True,
                                       env={'MOCK_COMMAND': 'gp'}), b'run\0gp\0')
 
+    def test_gp_shows_only_project_names(self):
+        repo = self.repo('project space')
+        self.repo('another')
+        (self.projects / '.git-hidden').mkdir()
+        (repo / 'nested').mkdir()
+        env = {'MOCK_PROJECT': repo.name}
+
+        self.assertEqual(self.run_cmd(['gp'], env=env), str(repo) + '\n')
+        self.assertEqual(self.capture.read_bytes().split(b'\0'), [b'another', b'project space'])
+        self.assertEqual(self.run_cmd(['gp', '--print0'], env=env, binary=True),
+                         os.fsencode(repo) + b'\0')
+        self.run_cmd(['gp'], expected=1, env={'MOCK_PROJECT': 'missing'})
+
     def test_shell_adapters(self):
         repo = self.repo('project space')
-        env = {'MOCK_PROJECT': str(repo)}
+        env = {'MOCK_PROJECT': repo.name}
         for shell, script in [('bash', 'shell/bash/gbtt.bash'), ('zsh', 'shell/zsh/gbtt.zsh'),
                               ('fish', None)]:
             if not shutil.which(shell):

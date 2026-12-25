@@ -29,12 +29,15 @@ if ! command -v fzf > /dev/null; then
 fi
 
 if ! IFS= read -r -d '' project < <(
-    find "$root" -mindepth 1 -maxdepth 1 -type d -not -path '*/.git*' -print0 |
+    find "$root" -mindepth 1 -maxdepth 1 -type d -not -path '*/.git*' -printf '%f\0' |
         LC_ALL=C sort -z |
         fzf --read0 --print0 --no-multi --prompt="$(text 'Project > ' 'Проект > ')"
 ); then
     exit 1
 fi
+
+# Restore the absolute path for the calling shell.
+project="${root%/}/$project"
 
 if [[ "$print0" == true ]]; then
     printf '%s\0' "$project"
