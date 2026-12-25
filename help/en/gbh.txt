@@ -1,0 +1,11 @@
+Manage the GBTT commit-msg hook across repositories
+
+gbh
+
+List Git repositories and their commit-msg hook status.
+Enter installs or removes the hook; Esc closes the picker.
+Other hooks are backed up as commit-msg.gbtt-backup and restored on removal.
+Legacy links to dotfiles-nix are treated as GBTT hooks: remove, then install.
+Custom/shared hook directories are shown but never modified.
+The GBTT hook inserts or normalizes a Jira task ID and rejects empty messages.
+Requires Python 3. Installed hooks are symbolic links into the GBTT checkout.

@@ -1,0 +1,239 @@
+#!/usr/bin/env bash
+
+set -euo pipefail
+
+source "$(dirname -- "$(realpath -- "${BASH_SOURCE[0]}")")/../lib/common.sh"
+gbtt_help_if_requested "gbh" "$@"
+
+if (( $# )); then
+    msg 'Usage: gbh\n' 'Использование: gbh\n' >&2
+    exit 2
+fi
+
+root=$GBTT_PROJECTS_DIR
+source_hook="$GBTT_ROOT/hooks/commit-msg"
+marker='# GBTT-MANAGED: commit-msg'
+legacy_hook="$root/dotfiles-nix/configs/git/hooks/commit-msg"
+legacy_default="$HOME/projects/dotfiles-nix/configs/git/hooks/commit-msg"
+
+if [[ ! -d "$root" ]]; then
+    msg 'Projects directory not found: %s\n' 'Каталог проектов не найден: %s\n' "$root" >&2
+    exit 1
+fi
+
+if ! command -v fzf > /dev/null; then
+    msg 'fzf not found\n' 'Не найден fzf\n' >&2
+    exit 1
+fi
+
+if [[ ! -x "$source_hook" ]] || ! grep -Fxq -- "$marker" "$source_hook"; then
+    msg 'GBTT hook is missing or invalid: %s\n' 'Хук GBTT отсутствует или повреждён: %s\n' "$source_hook" >&2
+    exit 1
+fi
+
+exists() {
+    [[ -e "$1" || -L "$1" ]]
+}
+
+# Resolve the directory, not the hook file itself: Git's absolute --git-path
+# can follow symlinks. Never edit the file at a symlink's destination.
+repo_hook() {
+    local repo=$1 common
+    common=$(git -C "$repo" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || return 1
+    hook_dir=$(git -C "$repo" rev-parse --path-format=absolute --git-path hooks 2>/dev/null) || return 1
+    common=$(realpath -m -- "$common") || return 1
+    hook_dir=$(realpath -m -- "$hook_dir") || return 1
+    hook="$hook_dir/commit-msg"
+    mutable=false
+    if [[ "$hook_dir" == "$common/hooks" && ! -L "$common/hooks" ]]; then
+        mutable=true
+    fi
+}
+
+hook_status() {
+    local file=$1 target
+    if ! exists "$file"; then
+        printf 'none'
+        return
+    fi
+
+    if [[ -L "$file" ]]; then
+        target=$(realpath -m -- "$file") || target=''
+        if [[ "$target" == "$source_hook" ]]; then
+            printf 'ours'
+            return
+        elif [[ "$target" == "$(realpath -m -- "$legacy_hook")" ||
+                "$target" == "$(realpath -m -- "$legacy_default")" ]]; then
+            printf 'legacy'
+            return
+        fi
+    fi
+
+    if [[ -f "$file" ]] && grep -Fxq -- "$marker" "$file" 2>/dev/null; then
+        printf 'ours'
+    else
+        printf 'other'
+    fi
+}
+
+status_text() {
+    case "$1" in
+        ours)   text 'Installed (GBTT)' 'Установлен (GBTT)' ;;
+        legacy) text 'Installed (legacy)' 'Установлен (старый)' ;;
+        none)   text 'Not installed' 'Не установлен' ;;
+        other)  text 'Other hook' 'Чужой хук' ;;
+    esac
+}
+
+# Toggle exactly one repository. The lock serializes other gbh invocations.
+# A stale backup is never overwritten, including a dangling symlink.
+toggle_hook() (
+    local repo=$1 expected_hook=$2 expected_state=$3
+    local hook_dir hook mutable state backup lock
+
+    if ! repo_hook "$repo" || [[ "$mutable" != true || "$hook" != "$expected_hook" ]]; then
+        msg 'Custom/shared hooks directory or repository changed; nothing modified.\n' 'Нестандартный/общий каталог хуков или репозиторий изменился; ничего не изменено.\n'
+        return 1
+    fi
+
+    mkdir -p -- "$hook_dir" || return 1
+    lock="$hook_dir/.gbtt-commit-msg.lock"
+    if ! mkdir -- "$lock"; then
+        msg 'Hook is locked: %s\n' 'Хук заблокирован: %s\n' "$lock"
+        return 1
+    fi
+    trap 'rmdir -- "$lock" 2>/dev/null || true' EXIT
+
+    state=$(hook_status "$hook")
+    backup="$hook.gbtt-backup"
+    if [[ "$state" != "$expected_state" ]]; then
+        msg 'Hook changed since selection; retry.\n' 'Хук изменился после выбора; повторите попытку.\n'
+        return 1
+    fi
+
+    if [[ "$state" == ours || "$state" == legacy ]]; then
+        if exists "$backup"; then
+            if [[ ! -f "$backup" && ! -L "$backup" ]]; then
+                msg 'Invalid backup, left untouched: %s\n' 'Недопустимый бэкап, оставлен без изменений: %s\n' "$backup"
+                return 1
+            fi
+            # mv -T replaces the hook itself, not a symlink's target.
+            mv -T -- "$backup" "$hook" || return 1
+            msg 'GBTT hook removed; previous hook restored.\n' 'Хук GBTT удалён; прежний хук восстановлен.\n'
+        else
+            rm -- "$hook" || return 1
+            msg 'GBTT hook removed.\n' 'Хук GBTT удалён.\n'
+        fi
+        return 0
+    fi
+
+    if ! command -v python3 > /dev/null; then
+        msg 'Python 3 is required by the commit-msg hook.\n' 'Для хука commit-msg требуется Python 3.\n'
+        return 1
+    fi
+
+    if exists "$backup"; then
+        msg 'Backup already exists; refusing to overwrite: %s\n' 'Бэкап уже существует; перезапись запрещена: %s\n' "$backup"
+        return 1
+    fi
+
+    if [[ "$state" == other ]]; then
+        if [[ ! -f "$hook" && ! -L "$hook" ]]; then
+            msg 'Hook is not a file or symlink: %s\n' 'Хук не является файлом или ссылкой: %s\n' "$hook"
+            return 1
+        fi
+        # Rename instead of dereferencing: preserves symlinks and permissions.
+        mv -T -n -- "$hook" "$backup" || return 1
+        if exists "$hook" || ! exists "$backup"; then
+            msg 'Could not move hook to backup; nothing overwritten.\n' 'Не удалось перенести хук в бэкап; ничего не перезаписано.\n'
+            return 1
+        fi
+    fi
+
+    if ! ln -sT -- "$source_hook" "$hook"; then
+        # Undo a failed installation only if no one has created another hook.
+        if [[ "$state" == other ]] && ! exists "$hook"; then
+            mv -T -n -- "$backup" "$hook" || true
+        fi
+        msg 'Could not install GBTT hook.\n' 'Не удалось установить хук GBTT.\n'
+        return 1
+    fi
+
+    if [[ "$state" == other ]]; then
+        msg 'GBTT hook installed; previous hook backed up.\n' 'Хук GBTT установлен; прежний хук сохранён в бэкап.\n'
+    else
+        msg 'GBTT hook installed.\n' 'Хук GBTT установлен.\n'
+    fi
+)
+
+# Keep the picker open so that several projects can be managed in one run.
+last=''
+while true; do
+    declare -a repos=() labels=() hooks=() states=() writable=()
+    width=0
+
+    while IFS= read -r -d '' gitdir; do
+        repo=${gitdir%/.git}
+        if [[ "$(git -C "$repo" rev-parse --is-inside-work-tree 2>/dev/null || true)" != true ]] ||
+           ! repo_hook "$repo"; then
+            continue
+        fi
+
+        label=${repo#"$root"/}
+        label=${label//$'\n'/ }
+        label=${label//$'\r'/ }
+        label=${label//$'\t'/ }
+        repos+=("$repo")
+        labels+=("$label")
+        hooks+=("$hook")
+        states+=("$(hook_status "$hook")")
+        writable+=("$mutable")
+        if (( ${#label} > width )); then width=${#label}; fi
+    done < <(find "$root" -name .git -prune -print0 | LC_ALL=C sort -z)
+
+    if (( ${#repos[@]} == 0 )); then
+        msg 'No Git repositories found.\n' 'Git-репозитории не найдены.\n'
+        exit 1
+    fi
+
+    header=$(text 'Enter: install/remove | Esc: exit' 'Enter: установить/удалить | Esc: выход')
+    if [[ -n "$last" ]]; then header+=$'\n'"$last"; fi
+
+    if ! selected=$(
+        for i in "${!repos[@]}"; do
+            case "${states[i]}" in
+                ours|legacy) color=32 ;;
+                none) color=90 ;;
+                other) color=33 ;;
+            esac
+            note=''
+            if [[ "${writable[i]}" != true ]]; then
+                note="  $(text '[custom/shared: read-only]' '[общий/нестандартный: только чтение]')"
+            fi
+            printf '%s\t%-*s  \033[%sm%s\033[0m%s\n' \
+                "$i" "$width" "${labels[i]}" "$color" "$(status_text "${states[i]}")" "$note"
+        done | fzf --ansi --no-multi --delimiter=$'\t' --with-nth=2.. \
+            --prompt="$(text 'Commit hook > ' 'Хук коммита > ')" \
+            --header="$header" --preview=''
+    ); then
+        # Esc is a normal end of the interactive session.
+        exit 0
+    fi
+
+    id=${selected%%$'\t'*}
+    if [[ ! "$id" =~ ^(0|[1-9][0-9]*)$ ]] || (( id >= ${#repos[@]} )); then
+        msg 'Could not identify the selected project.\n' 'Не удалось определить выбранный проект.\n' >&2
+        exit 1
+    fi
+
+    if [[ "${writable[id]}" != true ]]; then
+        last="${labels[id]}: $(text 'Custom/shared hooks directory; nothing modified.' 'Нестандартный/общий каталог хуков; ничего не изменено.')"
+        continue
+    fi
+
+    if result=$(toggle_hook "${repos[id]}" "${hooks[id]}" "${states[id]}" 2>&1); then
+        last="${labels[id]}: $result"
+    else
+        last="${labels[id]}: $(text 'Error:' 'Ошибка:') $result"
+    fi
+done

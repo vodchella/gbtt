@@ -5,7 +5,7 @@ set -euo pipefail
 root=$(cd -- "$(dirname -- "$(realpath -- "${BASH_SOURCE[0]}")")" && pwd -P)
 source "$root/lib/common.sh"
 
-commands=(gb gbc gbd gbl gbp gbr gbs gbt gbtt gp)
+commands=(gb gbc gbd gbh gbl gbp gbr gbs gbt gbtt gp)
 bin_dir="$HOME/.local/bin"
 config_dir="${XDG_CONFIG_HOME:-$HOME/.config}"
 shell_type=all

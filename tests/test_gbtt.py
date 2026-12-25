@@ -9,7 +9,7 @@ import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
-COMMANDS = ['gb', 'gbc', 'gbd', 'gbl', 'gbp', 'gbr', 'gbs', 'gbt', 'gbtt', 'gp']
+COMMANDS = ['gb', 'gbc', 'gbd', 'gbh', 'gbl', 'gbp', 'gbr', 'gbs', 'gbt', 'gbtt', 'gp']
 
 FZF = r'''#!/usr/bin/env python3
 import os
@@ -37,6 +37,18 @@ if '--expect=enter,ctrl-e,alt-h' in args:
         if row.split('\t')[0] == selected:
             sys.stdout.write(env.get('MOCK_KEY', 'enter') + '\n' + row + '\n')
             sys.exit(0)
+elif 'MOCK_HOOK_QUEUE' in env and any(a.startswith(('--prompt=Commit hook', '--prompt=Хук коммита')) for a in args):
+    queue = Path(env['MOCK_HOOK_QUEUE'])
+    choices = queue.read_text().splitlines()
+    header = next(a for a in args if a.startswith('--header='))
+    Path(env['MOCK_CAPTURE']).write_text('\n'.join(rows) + '\n' + header)
+    if choices:
+        queue.write_text('\n'.join(choices[1:]))
+        for row in rows:
+            if row.split('\t')[1].startswith(choices[0] + ' '):
+                print(row)
+                sys.exit(0)
+    sys.exit(130)
 elif env.get('GBT_CACHE_DIR') and any(a.startswith('--preview=cat') for a in args):
     Path(env['MOCK_CAPTURE']).write_text('\n'.join(rows))
     for row in rows:
@@ -223,13 +235,99 @@ class Integration(unittest.TestCase):
         expected = (ROOT / 'help/en/gbr.txt').read_text()
         self.assertEqual(self.run_cmd(['gbtt'], env={'MOCK_COMMAND': 'gbr', 'MOCK_KEY': 'alt-h'}), expected)
         outside = [row.split('\t')[0] for row in self.capture.read_text().splitlines()]
-        self.assertEqual(set(outside), {'gbp', 'gbr', 'gbs', 'gbt', 'gp'})
+        self.assertEqual(set(outside), {'gbh', 'gbp', 'gbr', 'gbs', 'gbt', 'gp'})
         self.assertEqual(self.run_cmd(['gbtt', '--dispatch'], cwd=repo, binary=True,
                                       env={'MOCK_COMMAND': 'gbc', 'MOCK_KEY': 'alt-h'}),
                          b'help\0gbc\0')
-        self.assertEqual(len(self.capture.read_text().splitlines()), 9)
+        self.assertEqual(len(self.capture.read_text().splitlines()), 10)
         self.assertEqual(self.run_cmd(['gbtt', '--dispatch'], binary=True,
                                       env={'MOCK_COMMAND': 'gp'}), b'run\0gp\0')
+
+    def hook_menu(self, *choices, env=None):
+        queue = self.base / 'hook_queue'
+        queue.write_text('\n'.join(choices))
+        self.run_cmd(['gbh'], env={'MOCK_HOOK_QUEUE': str(queue)} | (env or {}))
+        return self.capture.read_text()
+
+    def test_hook_install_and_real_commits(self):
+        repo = self.repo('project space')
+        hook = repo / '.git/hooks/commit-msg'
+        self.assertIn('Not installed', self.hook_menu())
+        self.assertIn('Installed (GBTT)', self.hook_menu(repo.name))
+        self.assertTrue(hook.is_symlink())
+        self.assertEqual(hook.resolve(), ROOT / 'hooks/commit-msg')
+        self.git(repo, 'commit', '--allow-empty', '-m', 'some work')
+        self.assertEqual(self.git(repo, 'log', '-1', '--format=%s'), 'TASK-1 some work')
+        self.git(repo, 'commit', '--allow-empty', '-m', 'task-2 more work')
+        self.assertEqual(self.git(repo, 'log', '-1', '--format=%s'), 'TASK-2 more work')
+        before = self.git(repo, 'rev-parse', 'HEAD')
+        self.git(repo, 'commit', '--allow-empty', '-m', '', expected=1)
+        self.assertEqual(self.git(repo, 'rev-parse', 'HEAD'), before)
+        self.assertIn('Установлен (GBTT)', self.hook_menu(env={'GBTT_LANG': 'ru'}))
+        self.assertIn('Not installed', self.hook_menu(repo.name))
+        self.assertFalse(hook.is_symlink())
+        self.assertTrue((ROOT / 'hooks/commit-msg').exists())
+
+    def test_hook_backup_and_restore(self):
+        repo = self.repo('foreign')
+        hook = repo / '.git/hooks/commit-msg'
+        backup = hook.with_name('commit-msg.gbtt-backup')
+        hook.write_text('#!/bin/sh\nexit 0\n')
+        hook.chmod(0o751)
+        self.assertIn('Other hook', self.hook_menu())
+        self.hook_menu(repo.name)
+        self.assertTrue(hook.is_symlink())
+        self.assertEqual(backup.read_text(), '#!/bin/sh\nexit 0\n')
+        self.assertEqual(backup.stat().st_mode & 0o777, 0o751)
+        self.hook_menu(repo.name)
+        self.assertFalse(hook.is_symlink())
+        self.assertFalse(backup.exists())
+        self.assertEqual(hook.stat().st_mode & 0o777, 0o751)
+        hook.unlink()
+        hook.symlink_to('missing-relative-hook')
+        self.hook_menu(repo.name)
+        self.assertEqual(os.readlink(backup), 'missing-relative-hook')
+        self.hook_menu(repo.name)
+        self.assertEqual(os.readlink(hook), 'missing-relative-hook')
+        self.assertFalse(backup.is_symlink())
+        backup.write_text('existing backup')
+        self.assertIn('Backup already exists', self.hook_menu(repo.name))
+        self.assertEqual(backup.read_text(), 'existing backup')
+        self.assertEqual(os.readlink(hook), 'missing-relative-hook')
+
+    def test_hook_legacy_marker_and_custom_directory(self):
+        legacy = self.repo('legacy')
+        hook = legacy / '.git/hooks/commit-msg'
+        hook.symlink_to(self.projects / 'dotfiles-nix/configs/git/hooks/commit-msg')
+        self.assertIn('Installed (legacy)', self.hook_menu())
+        self.hook_menu(legacy.name, legacy.name)
+        self.assertEqual(hook.resolve(), ROOT / 'hooks/commit-msg')
+        self.assertFalse(hook.with_name('commit-msg.gbtt-backup').exists())
+
+        copied = self.repo('copied')
+        shutil.copy2(ROOT / 'hooks/commit-msg', copied / '.git/hooks/commit-msg')
+        self.hook_menu(copied.name)
+        self.assertFalse((copied / '.git/hooks/commit-msg').exists())
+
+        custom = self.repo('custom')
+        shared = self.base / 'shared hooks'
+        shared.mkdir()
+        original = shared / 'commit-msg'
+        original.write_text('do not touch')
+        self.git(custom, 'config', 'core.hooksPath', str(shared))
+        self.assertIn('custom/shared: read-only', self.hook_menu(custom.name))
+        self.assertEqual(original.read_text(), 'do not touch')
+        self.assertFalse((shared / 'commit-msg.gbtt-backup').exists())
+
+    def test_hook_shared_worktree(self):
+        repo = self.repo('primary')
+        worktree = self.projects / 'linked'
+        self.git(repo, 'worktree', 'add', '-b', 'another-branch', str(worktree))
+        listing = self.hook_menu(worktree.name)
+        self.assertEqual(listing.count('Installed (GBTT)'), 2)
+        self.assertTrue((repo / '.git/hooks/commit-msg').is_symlink())
+        self.hook_menu(repo.name)
+        self.assertFalse((repo / '.git/hooks/commit-msg').is_symlink())
 
     def test_gp_shows_only_project_names(self):
         repo = self.repo('project space')

@@ -5,7 +5,7 @@ set -euo pipefail
 source "$(dirname -- "$(realpath -- "${BASH_SOURCE[0]}")")/../lib/common.sh"
 scripts="$GBTT_ROOT/bin"
 
-commands=(gb gbc gbd gbl gbp gbr gbs gbt gp)
+commands=(gb gbc gbd gbh gbl gbp gbr gbs gbt gp)
 
 declare -A repo_only=(
     [gb]=1 [gbc]=1 [gbd]=1 [gbl]=1
@@ -131,7 +131,7 @@ esac
 args=()
 if [[ "$required" == true || "$key" == ctrl-e ]]; then
     case "$cmd" in
-        gb|gbl|gp)
+        gb|gbh|gbl|gp)
             # These commands have no user-facing parameters.
             ;;
         *)

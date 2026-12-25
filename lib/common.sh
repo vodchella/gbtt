@@ -68,7 +68,7 @@ task_is_protected() {
 gbtt_help() {
     local cmd=$1
     case "$cmd" in
-        gb|gbc|gbd|gbl|gbp|gbr|gbs|gbt|gp|gbtt) ;;
+        gb|gbc|gbd|gbh|gbl|gbp|gbr|gbs|gbt|gp|gbtt) ;;
         *)
             msg 'Unknown command: %s\n' 'Неизвестная команда: %s\n' "$cmd" >&2
             return 2

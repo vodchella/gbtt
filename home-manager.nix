@@ -2,7 +2,7 @@
 
 let
   cfg = config.programs.gbtt;
-  commands = [ "gb" "gbc" "gbd" "gbl" "gbp" "gbr" "gbs" "gbt" "gbtt" "gp" ];
+  commands = [ "gb" "gbc" "gbd" "gbh" "gbl" "gbp" "gbr" "gbs" "gbt" "gbtt" "gp" ];
   live = cfg.sourceDir != null;
 
   integrationSource = path:
@@ -58,7 +58,7 @@ in
       }
     ];
 
-    home.packages = if live then [ pkgs.bash pkgs.git pkgs.fzf pkgs.coreutils pkgs.findutils pkgs.gnugrep pkgs.gnused ] else [ cfg.package ];
+    home.packages = if live then [ pkgs.bash pkgs.git pkgs.fzf pkgs.coreutils pkgs.findutils pkgs.gnugrep pkgs.gnused pkgs.python3 ] else [ cfg.package ];
 
     home.file = lib.optionalAttrs live (lib.listToAttrs (map (name: {
       name = ".local/bin/${name}";

@@ -8,7 +8,8 @@ needed. Git hosting is unchanged by local status operations.
 ## Requirements
 
 Linux, Bash 4.4+, Git (2.40+; worktree porcelain and switch support),
-fzf, GNU coreutils, findutils, grep and sed. Fish and Zsh are optional.
+fzf, GNU coreutils, findutils, grep and sed. Python 3 is required for the
+commit-msg hook. Fish and Zsh are optional.
 The CLI is Bash; shell adapters are required for changing the caller's
 working directory from gp, gbt or gbtt.
 
@@ -75,6 +76,7 @@ always protected; the configurable list can protect additional branches.
 | `gb` | Switch local branches |
 | `gbc <branch>` | Create a branch from the updated remote default, inherit task metadata and push |
 | `gbd [branch]` | Copy or edit branch description |
+| `gbh` | Install or remove the GBTT commit-msg hook across repositories |
 | `gbl` | List local branches with descriptions and task statuses |
 | `gbp [branch]` | Find projects containing a local branch |
 | `gbt [--status <status>]` | Find a task and jump to a matching project |
@@ -103,6 +105,34 @@ deleted; review the confirmation. A remote-tracking ref can reappear after
 fetch if the server still has that branch. Projects with unsafe checkouts
 are skipped. `gbr` can be run with an explicit branch even when only
 remote-tracking refs remain.
+
+## Git commit-msg hook
+
+Run `gbh` from anywhere, or launch it through `gbtt`. The picker lists
+repositories under the configured projects directory, including nested
+repositories. Enter toggles the selected hook; the list refreshes after
+each action. Esc exits.
+
+The GBTT hook is installed as a symbolic link to `hooks/commit-msg`.
+It inserts or normalizes a Jira task ID and rejects empty commit messages.
+Its messages follow the configured language. A marker
+`# GBTT-MANAGED: commit-msg` identifies our hook even if its contents change.
+A pre-existing foreign hook is renamed to `commit-msg.gbtt-backup` in the
+hook directory, preserving file permissions and symlinks. Removing the
+GBTT hook restores that exact backup. An existing backup is never
+overwritten; conflicting operations are refused.
+
+Legacy symlinks to `dotfiles-nix/configs/git/hooks/commit-msg` are recognized
+as old GBTT hooks (even if the target no longer exists). Select once to
+remove the old link, then again to install the new one. Other unmarked copies
+are treated as foreign hooks and backed up. Nonstandard or shared
+`core.hooksPath` directories outside a repository's own default hooks
+directory are displayed read-only; linked worktrees share the same hook.
+The previous hook is backed up, not chained or executed while GBTT is active.
+
+Keep the GBTT checkout at its original path while hooks are installed.
+For immutable Nix installations, remove installed hooks before replacing
+or garbage-collecting the package, then reinstall from the new package.
 
 ## Nix / Home Manager
 
